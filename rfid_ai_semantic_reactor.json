@@ -12,7 +12,7 @@
         "reactor_id": "rfid-ai-copilot-auditor",
         "api_endpoint": "http://localhost:11434/v1/chat/completions",
         "api_key_secret": "ollama-local",
-        "model_id": "qwen2.5:1.5b",
+        "model_id": "qwen2.5:3b",
         "max_concurrency": 1,
         "confidence_threshold": 0.7,
         "inference_timeout": 60,

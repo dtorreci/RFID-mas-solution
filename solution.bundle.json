@@ -12,7 +12,7 @@
       "solution_id": "rfid-industrial-proximity-guardian-mas",
       "name": "Sensormatic IDX-4000 RFID Industrial Proximity Guardian \u0026 Multilingual WhatsApp Alert MAS",
       "version": "1.0.0",
-      "description": "Cyber-Physical Multi-Agent System for Industrial RFID. Ingests raw tag reads from Sensormatic IDX-4000 edge readers, computes deterministic radial kinematic proximity over Keonn Advan-CP1 near-field antennas (\u003c 1ms via Google CEL), performs on-the-fly multilingual cognitive translation via local SLM (Ollama qwen2.5:1.5b), and dispatches deduplicated WhatsApp notifications with anti-spam cooldown.",
+      "description": "Cyber-Physical Multi-Agent System for Industrial RFID. Ingests raw tag reads from Sensormatic IDX-4000 edge readers, computes deterministic radial kinematic proximity over Keonn Advan-CP1 near-field antennas (\u003c 1ms via Google CEL), performs on-the-fly multilingual cognitive translation via local SLM (Ollama qwen2.5:3b), and dispatches deduplicated WhatsApp notifications with anti-spam cooldown.",
       "status": "active",
       "artifacts": {
         "mesh_nodes": [
@@ -489,7 +489,7 @@
         "reactor_id": "rfid-ai-copilot-auditor",
         "api_endpoint": "http://localhost:11434/v1/chat/completions",
         "api_key_secret": "ollama-local",
-        "model_id": "qwen2.5:1.5b",
+        "model_id": "qwen2.5:3b",
         "max_concurrency": 1,
         "trigger_message_types": [
           "RfidAlertTranslationRequest"
