@@ -34,25 +34,95 @@ var clientCertPEM []byte
 var clientKeyPEM []byte
 
 const (
-	DefaultLLRPAddr = "127.0.0.1:5084"
-	DefaultMQTTAddr = "bindu.decn.casa:1883"
-	CanonicalNodeID = "idx4000-00-50-f9-d1-0a-2b"
-	TargetGTIN      = "07621806175810"
-	TargetEPCHex    = "30b5d132b8112b42f9b59b2a"
-	TargetSerial    = "12779363114"
-	AntennaModel    = "Keonn Advan-CP1 EU"
-	BinduVersion    = "1.0.3"
-	MinPublishGap   = 100 * time.Millisecond
+	DefaultLLRPAddr    = "127.0.0.1:5084"
+	DefaultMQTTAddr    = "bindu.decn.casa:1883"
+	CanonicalNodeID    = "idx4000-00-50-f9-d1-0a-2b"
+	AntennaModel       = "Keonn Advan-CP1 EU"
+	BinduVersion       = "1.0.3"
+	DefaultTagCooldown = 2 * time.Second
+	DefaultEmitSpacing = 50 * time.Millisecond
+	MaxTrackedTags     = 4096
+	EmitQueueSize      = 256
 )
 
+type tagState struct {
+	lastPubTime time.Time
+	lastRSSI    float64
+}
+
+type epcAntKey struct {
+	epc       string
+	antennaID int
+}
+
 type MotionTracker struct {
-	mu           sync.Mutex
-	hasPrev      bool
-	prevRSSI     float64
-	prevTime     time.Time
-	lastPubTime  time.Time
-	targetHits   int
-	straysFilter int
+	mu          sync.Mutex
+	cooldown    time.Duration
+	nowFn       func() time.Time
+	lastAntenna map[string]int
+	byEPCAnt    map[epcAntKey]tagState
+	totalHits   int
+}
+
+func NewMotionTracker(cooldown time.Duration) *MotionTracker {
+	if cooldown <= 0 {
+		cooldown = DefaultTagCooldown
+	}
+	return &MotionTracker{
+		cooldown:    cooldown,
+		nowFn:       time.Now,
+		lastAntenna: make(map[string]int),
+		byEPCAnt:    make(map[epcAntKey]tagState),
+	}
+}
+
+func (mt *MotionTracker) ShouldEmit(item RawTagItem) (bool, int) {
+	mt.mu.Lock()
+	defer mt.mu.Unlock()
+
+	mt.totalHits++
+	nowFn := mt.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn().UTC()
+
+	if mt.lastAntenna == nil {
+		mt.lastAntenna = make(map[string]int)
+	}
+	if mt.byEPCAnt == nil {
+		mt.byEPCAnt = make(map[epcAntKey]tagState)
+	}
+
+	if len(mt.byEPCAnt) >= MaxTrackedTags {
+		cutoff := now.Add(-10 * mt.cooldown)
+		for k, st := range mt.byEPCAnt {
+			if st.lastPubTime.Before(cutoff) {
+				delete(mt.byEPCAnt, k)
+			}
+		}
+		if len(mt.lastAntenna) >= MaxTrackedTags {
+			clear(mt.lastAntenna)
+		}
+	}
+
+	prevAnt, seenEPC := mt.lastAntenna[item.EPCHex]
+	key := epcAntKey{epc: item.EPCHex, antennaID: item.AntennaID}
+	prevState, seenKey := mt.byEPCAnt[key]
+
+	antennaChanged := seenEPC && prevAnt != item.AntennaID
+	cooldownElapsed := !seenKey || now.Sub(prevState.lastPubTime) >= mt.cooldown
+
+	if !seenEPC || antennaChanged || cooldownElapsed {
+		mt.lastAntenna[item.EPCHex] = item.AntennaID
+		mt.byEPCAnt[key] = tagState{
+			lastPubTime: now,
+			lastRSSI:    item.PeakRSSI,
+		}
+		return true, mt.totalHits
+	}
+
+	return false, mt.totalHits
 }
 
 type BinduEnvelope struct {
@@ -85,25 +155,31 @@ type Agent struct {
 	pingCount     atomic.Int64
 	pongCount     atomic.Int64
 	errorCount    atomic.Int64
+	droppedCount  atomic.Int64
 	aborted       atomic.Int32
 
-	macAddr       string
-	nodeID        string
-	llrpAddr      string
-	mqttAddr      string
-	antennaID     uint16
-	powerDbm      uint16
-	allTags       bool
-	mqttUser      string
-	mqttPass      string
-	llrpConn      net.Conn
-	mqttConn      net.Conn
-	tracker       *MotionTracker
-	running       bool
-	startTime     time.Time
-	mqttMu        sync.Mutex
-	reconnectChan chan struct{}
-	enrollment    *EnrollmentManager
+	macAddr        string
+	nodeID         string
+	llrpAddr       string
+	mqttAddr       string
+	antennaID      uint16
+	powerDbm       uint16
+	mqttUser       string
+	mqttPass       string
+	llrpConn       net.Conn
+	mqttConn       net.Conn
+	tracker        *MotionTracker
+	running        bool
+	startTime      time.Time
+	mqttMu         sync.Mutex
+	reconnectChan  chan struct{}
+	enrollment     *EnrollmentManager
+	emitQueue      chan RawTagItem
+	emitSpacing    time.Duration
+	emitWorkerOnce sync.Once
+	stopChan       chan struct{}
+	stopOnce       sync.Once
+	emitFn         func(RawTagItem)
 }
 
 type RawTagItem struct {
@@ -167,7 +243,7 @@ func main() {
 	pass := flag.String("pass", "BinduMaster2026!", "MQTT password")
 	ant := flag.Int("ant", 0, "Antenna port (0=all antennas, 1-4)")
 	power := flag.Int("power", 18, "Transmit power in dBm (default: 18 dBm)")
-	allTags := flag.Bool("all-tags", true, "Publish all tags (false=filter target EPC only)")
+	_ = flag.Bool("all-tags", true, "Deprecated: all tags are always published without EPC filter")
 	nodeIDFlag := flag.String("node-id", "", "Canonical Bindu Node ID (default: derived from MAC or CanonicalNodeID)")
 	rootHostFlag := flag.String("root-host", "", "Bindu Root host (default: derived from -mqtt address)")
 	rootHttpsPort := flag.Int("root-https-port", 8444, "Bindu Root HTTPS TLS Signer API port")
@@ -214,7 +290,7 @@ func main() {
 	fmt.Printf("   🚀 SENSORMATIC IDX-4000 BINDU EDGE AGENT (ARMv7 Native / Bindu %s)\n", BinduVersion)
 	fmt.Printf("   🏷️ Hardware MAC: %s | Canonical Node ID: %s\n", mac, nodeID)
 	fmt.Printf("   📡 Local LLRP: %s | Antena Port %d (%s) | Potencia: %d dBm\n", *llrpAddr, *ant, AntennaModel, *power)
-	fmt.Printf("   🎯 Target GTIN: %s (EPC: %s)\n", TargetGTIN, TargetEPCHex)
+	fmt.Printf("   🏷️ Tag Filter: DISABLED (all EPCs published, cooldown %s/EPC+ant, spacing %s)\n", DefaultTagCooldown, DefaultEmitSpacing)
 	fmt.Printf("   📦 Raw Ingress Pipeline: bindu/in/raw/rfid/idx4000 (Bottom-Up Telemetry)\n")
 	fmt.Printf("   🛡️ System Event Types: NodePresence, MessageState, MessagePing, ErrorEvent\n")
 	fmt.Printf("   🔐 Autonomous Enrollment: PKCS#10 CSR -> %s:8444/api/v1/tls/sign-node\n", rootHost)
@@ -228,14 +304,16 @@ func main() {
 		mqttAddr:      *mqttAddr,
 		antennaID:     uint16(*ant),
 		powerDbm:      uint16(*power),
-		allTags:       *allTags,
 		mqttUser:      *user,
 		mqttPass:      *pass,
 		enrollment:    enrollment,
-		tracker:       &MotionTracker{},
+		tracker:       NewMotionTracker(DefaultTagCooldown),
 		running:       true,
 		startTime:     time.Now(),
 		reconnectChan: make(chan struct{}, 1),
+		emitQueue:     make(chan RawTagItem, EmitQueueSize),
+		emitSpacing:   DefaultEmitSpacing,
+		stopChan:      make(chan struct{}),
 	}
 
 	sigChan := make(chan os.Signal, 1)
@@ -257,6 +335,11 @@ func main() {
 func (a *Agent) stop() {
 	a.running = false
 	a.aborted.Store(1)
+	a.stopOnce.Do(func() {
+		if a.stopChan != nil {
+			close(a.stopChan)
+		}
+	})
 	if a.llrpConn != nil {
 		a.llrpConn.Write(encodeLLRP(23, 999, uint32Bytes(1))) // STOP_ROSPEC
 		a.llrpConn.Close()
@@ -1306,44 +1389,81 @@ func parseTagReportData(data []byte) RawTagItem {
 	return item
 }
 
-func (a *Agent) handleTagItem(item RawTagItem) {
-	if !a.allTags && item.EPCHex != TargetEPCHex {
-		a.tracker.mu.Lock()
-		a.tracker.straysFilter++
-		if a.tracker.straysFilter%100 == 1 {
-			fmt.Printf("   [FILTRO DE STRAYS] 🛡️ Ignorando tags ambientales (Total filtrados: %d, Último: %s)\n",
-				a.tracker.straysFilter, item.EPCHex)
+func (a *Agent) startEmitWorker() {
+	a.emitWorkerOnce.Do(func() {
+		if a.emitQueue == nil {
+			a.emitQueue = make(chan RawTagItem, EmitQueueSize)
 		}
-		a.tracker.mu.Unlock()
+		if a.stopChan == nil {
+			a.stopChan = make(chan struct{})
+		}
+		spacing := a.emitSpacing
+		if spacing <= 0 {
+			spacing = DefaultEmitSpacing
+		}
+		go func() {
+			var lastEmit time.Time
+			for {
+				select {
+				case <-a.stopChan:
+					return
+				case item := <-a.emitQueue:
+					if a.aborted.Load() == 1 {
+						return
+					}
+					if !lastEmit.IsZero() {
+						if wait := spacing - time.Since(lastEmit); wait > 0 {
+							timer := time.NewTimer(wait)
+							select {
+							case <-a.stopChan:
+								timer.Stop()
+								return
+							case <-timer.C:
+							}
+						}
+					}
+					if a.aborted.Load() == 1 {
+						return
+					}
+					lastEmit = time.Now()
+					a.readsCount.Add(1)
+					if a.emitFn != nil {
+						a.emitFn(item)
+					} else {
+						a.emitRawRead(item.EPCHex, uint16(item.AntennaID), uint16(item.Channel), item.PeakRSSI, item.Timestamp)
+					}
+				}
+			}
+		}()
+	})
+}
+
+func (a *Agent) handleTagItem(item RawTagItem) {
+	if item.EPCHex == "" {
+		return
+	}
+	if a.tracker == nil {
+		a.tracker = NewMotionTracker(DefaultTagCooldown)
+	}
+
+	emit, hits := a.tracker.ShouldEmit(item)
+	if !emit {
 		return
 	}
 
-	a.tracker.mu.Lock()
-	a.tracker.targetHits++
-	now := time.Now().UTC()
-	deltaRSSI := math.Abs(item.PeakRSSI - a.tracker.prevRSSI)
+	a.startEmitWorker()
 
-	// Throttled publish: se emite si pasaron >= 100ms O si el RSSI varió en >= 1.0 dBm
-	if a.tracker.hasPrev && now.Sub(a.tracker.lastPubTime) < MinPublishGap && deltaRSSI < 1.0 {
-		a.tracker.prevRSSI = item.PeakRSSI
-		a.tracker.prevTime = item.Timestamp
-		a.tracker.mu.Unlock()
-		return
+	select {
+	case a.emitQueue <- item:
+		fmt.Printf("[RAW INGRESS #%-4d] 📡 MAC: %s | NodeID: %s | EPC: %s | RSSI: %5.1f dBm | Ant: %d | Ch: %d | Tx: %d dBm\n",
+			hits, a.macAddr, a.nodeID, item.EPCHex, item.PeakRSSI, item.AntennaID, item.Channel, a.powerDbm)
+	default:
+		dropped := a.droppedCount.Add(1)
+		if dropped%50 == 1 {
+			fmt.Printf("[RAW INGRESS] ⚠️ Cola de emisión llena (%d), descartando lectura de %s (total descartadas: %d)\n",
+				cap(a.emitQueue), item.EPCHex, dropped)
+		}
 	}
-
-	a.tracker.hasPrev = true
-	a.tracker.lastPubTime = now
-	a.tracker.prevRSSI = item.PeakRSSI
-	a.tracker.prevTime = item.Timestamp
-	hits := a.tracker.targetHits
-	a.tracker.mu.Unlock()
-
-	// Visualización live en consola
-	fmt.Printf("[RAW INGRESS #%-4d] 📡 MAC: %s | NodeID: %s | EPC: %s | RSSI: %5.1f dBm | Ant: %d | Ch: %d | Tx: %d dBm\n",
-		hits, a.macAddr, a.nodeID, item.EPCHex, item.PeakRSSI, item.AntennaID, item.Channel, a.powerDbm)
-
-	a.readsCount.Add(1)
-	go a.emitRawRead(item.EPCHex, uint16(item.AntennaID), uint16(item.Channel), item.PeakRSSI, item.Timestamp)
 }
 
 func (a *Agent) emitRawRead(epc string, antennaID, channelIndex uint16, rssi float64, ts time.Time) {
