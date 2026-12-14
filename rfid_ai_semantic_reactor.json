@@ -12,16 +12,16 @@
         "reactor_id": "rfid-ai-copilot-auditor",
         "api_endpoint": "http://localhost:11434/v1/chat/completions",
         "api_key_secret": "ollama-local",
-        "model_id": "qwen2.5-rfid:0.5b",
+        "model_id": "qwen2.5-rfid:3b",
         "max_concurrency": 1,
         "confidence_threshold": 0.7,
-        "inference_timeout": 60,
+        "inference_timeout": 90,
         "trigger_message_types": [
           "RfidAlertTranslationRequest"
         ],
         "response_message_type": "SendWhatsAppRequest",
-        "system_instruction": "Translate the RFID alert to Target Language and return ONLY a single-line JSON object: {\"target_language\": \"...\", \"translated_message\": \"...\"}. No markdown. Keep all 7 items (header, GTIN-14, Serial, EPC, RSSI, Distance, Reader MAC).\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
-        "semantic_prompt_template": "Target Language: {{index .trigger_event \"fields\" \"language\"}}\nOriginal Message:\n{{index .trigger_event \"fields\" \"message\"}}\n\nReturn ONLY valid single-line JSON (no markdown, no literal newlines):",
+        "system_instruction": "You translate RFID alerts. Return ONLY a single-line JSON object with exactly 2 keys: \"target_language\" and \"translated_message\". Put the entire translated alert (all 7 lines joined with \\n) inside the \"translated_message\" string. Do NOT create extra JSON keys for GTIN-14, Serial, EPC, RSSI, Distance, or Reader MAC.\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
+        "semantic_prompt_template": "Target Language: {{index .trigger_event \"fields\" \"language\"}}\nOriginal Message:\n{{index .trigger_event \"fields\" \"message\"}}\n\nReturn ONLY valid single-line JSON:",
         "mapping_template": {
           "phone_number": "string(payload.phone_number)",
           "message_text": "has(resp.translated_message) && string(resp.translated_message) != '' ? string(resp.translated_message) : (has(resp.message_text) && string(resp.message_text) != '' ? string(resp.message_text) : string(payload.message))",
