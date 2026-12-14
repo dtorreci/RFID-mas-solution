@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -51,13 +52,24 @@ func NewPlugin() (*Plugin, error) {
 	webhook := os.Getenv("WHATSAPP_WEBHOOK_URL")
 
 	// Determine address book file path
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		homeDir = "/home/dtorreci"
+	}
 	recipientsPath := os.Getenv("WHATSAPP_RECIPIENTS_FILE")
 	if recipientsPath == "" {
-		candidates := []string{
-			"/home/dtp/.bindu/root/runtime/data/recipients.txt",
-			"/home/dtp/solutions/RFID-mas-solution/bindu-whatsapp-plugin/recipients.txt",
-			"recipients.txt",
+		var candidates []string
+		if exePath, exeErr := os.Executable(); exeErr == nil {
+			candidates = append(candidates,
+				filepath.Join(filepath.Dir(exePath), "recipients.txt"),
+				filepath.Join(filepath.Dir(exePath), "..", "..", "..", "recipients.txt"),
+			)
 		}
+		candidates = append(candidates,
+			"recipients.txt",
+			filepath.Join(homeDir, "solutions", "RFID-mas-solution", "bindu-whatsapp-plugin", "recipients.txt"),
+			filepath.Join(homeDir, ".bindu", "root", "runtime", "data", "recipients.txt"),
+		)
 		for _, c := range candidates {
 			if _, err := os.Stat(c); err == nil {
 				recipientsPath = c
@@ -65,7 +77,7 @@ func NewPlugin() (*Plugin, error) {
 			}
 		}
 		if recipientsPath == "" {
-			recipientsPath = "/home/dtp/.bindu/root/runtime/data/recipients.txt"
+			recipientsPath = filepath.Join(homeDir, ".bindu", "root", "runtime", "data", "recipients.txt")
 		}
 	}
 
@@ -214,12 +226,22 @@ func detectLanguage(phone, explicitLang string) string {
 }
 
 func (p *Plugin) initWhatsAppWeb() {
-	dbDir := "/home/dtp/.bindu/root/runtime/data"
+	homeDir, err := os.UserHomeDir()
+	if err != nil || homeDir == "" {
+		homeDir = "/home/dtorreci"
+	}
+	dbDir := filepath.Join(homeDir, ".bindu", "root", "runtime", "data")
 	_ = os.MkdirAll(dbDir, 0755)
 	dbPath := filepath.Join(dbDir, "whatsapp_web_session.db")
 
-	container, err := sqlstore.New(context.Background(), "sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)", waLog.Noop)
+	sqlDB, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "[WHATSAPP BPR] ⚠️ No se pudo abrir almacén de sesiones: %v\n", err)
+		return
+	}
+	sqlDB.SetMaxOpenConns(1)
+	container := sqlstore.NewWithDB(sqlDB, "sqlite", waLog.Noop)
+	if err := container.Upgrade(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "[WHATSAPP BPR] ⚠️ No se pudo inicializar almacén de sesiones: %v\n", err)
 		return
 	}
@@ -257,8 +279,9 @@ func (p *Plugin) initWhatsAppWeb() {
 			firstQR := true
 			for evt := range qrChan {
 				if evt.Event == "code" {
+					qrImgPath := filepath.Join(dbDir, "whatsapp_qr.png")
 					if qrCode, err := qr.Encode(evt.Code, qr.L); err == nil {
-						_ = os.WriteFile("/home/dtp/solutions/RFID-mas-solution/whatsapp_qr.png", qrCode.PNG(), 0644)
+						_ = os.WriteFile(qrImgPath, qrCode.PNG(), 0644)
 					}
 
 					fmt.Fprintln(os.Stderr, "\n=========================================================================================")
@@ -267,7 +290,7 @@ func (p *Plugin) initWhatsAppWeb() {
 					fmt.Fprintln(os.Stderr, "=========================================================================================")
 					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stderr)
 					fmt.Fprintln(os.Stderr, "=========================================================================================")
-					fmt.Fprintln(os.Stderr, "   🖼️ Imagen QR guardada en: /home/dtp/solutions/RFID-mas-solution/whatsapp_qr.png")
+					fmt.Fprintf(os.Stderr, "   🖼️ Imagen QR guardada en: %s\n", qrImgPath)
 
 					if firstQR {
 						firstQR = false
@@ -431,9 +454,11 @@ func (p *Plugin) OnEvent(ctx *sdk.Context, event sdk.Event) ([]sdk.Message, erro
 				}
 			}
 			jid := types.NewJID(digits, types.DefaultUserServer)
-			_, err := client.SendMessage(context.Background(), jid, &waE2E.Message{
+			sendCtx, sendCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_, err := client.SendMessage(sendCtx, jid, &waE2E.Message{
 				Conversation: proto.String(msgText),
 			})
+			sendCancel()
 			if err != nil {
 				status = "FAILED"
 				errMsg = fmt.Sprintf("Error enviando por WhatsApp Web a %s: %v", contact.Phone, err)
@@ -479,9 +504,7 @@ func (p *Plugin) OnEvent(ctx *sdk.Context, event sdk.Event) ([]sdk.Message, erro
 			Type: "SendWhatsAppResult",
 			Payload: map[string]any{
 				"status":        status,
-				"recipient":     contact.Name,
 				"phone_number":  contact.Phone,
-				"language":      contact.Lang,
 				"message_id":    msgID,
 				"epc_hex":       epcHex,
 				"error_message": errMsg,
@@ -491,6 +514,16 @@ func (p *Plugin) OnEvent(ctx *sdk.Context, event sdk.Event) ([]sdk.Message, erro
 	}
 
 	return results, nil
+}
+
+func (p *Plugin) Shutdown(ctx *sdk.Context) error {
+	p.mu.Lock()
+	client := p.waClient
+	p.mu.Unlock()
+	if client != nil {
+		client.Disconnect()
+	}
+	return nil
 }
 
 func main() {

@@ -1,24 +1,24 @@
 {
   "pluginId": "bindu-whatsapp-plugin",
   "version": "1.0.0",
-  "timestamp": "2026-11-16T12:25:31Z",
+  "timestamp": "2026-12-14T18:22:57Z",
   "status": "warn",
   "warnings": [
-    "large file detected (26004426 bytes): bindu-whatsapp-plugin"
+    "large file detected (26004434 bytes): bindu-whatsapp-plugin"
   ],
   "issues": [
     {
       "code": "W_GENERIC",
       "level": "warning",
-      "message": "large file detected (26004426 bytes): bindu-whatsapp-plugin"
+      "message": "large file detected (26004434 bytes): bindu-whatsapp-plugin"
     }
   ],
   "checksums": {
-    "attestations/preflight.json": "be26ab89aad89f7801931bc72d178af6b6d96ef4499d76441cf12ea47d624a2f",
-    "bundle": "f02ff76c2f96638795ae68a9adaafdba14650b4571c05fe7a7a591b01a2b9675",
-    "manifest.json": "7ae5fba07ee066d33f9f04097811ac0bf238a470bbe05f52023a8af694f1bda1",
-    "sha256sums.txt": "3f52c3038b1e7fd051067de15dc86c58122eabb93f6f463168589ff69f3bc94a"
+    "attestations/preflight.json": "5199a5527ccc429c224d73c0113ab006f2b40623d21a2a339ec2433441ada69a",
+    "bundle": "4323b942e59d503b1d3f3d4d88adbc3234292c214b2384d59dc2e9860cdeed20",
+    "manifest.json": "3b687902e7edf1ac25d1b3df0b164bbbbd940a8fa6bfcd84eb1af313f66d72d3",
+    "sha256sums.txt": "701812d7ea794afd6ccec7e78425cbcf8d657192995d6c7f0fea7fb3d8f58f72"
   },
-  "bundlePath": "/home/dtp/solutions/RFID-mas-solution/bindu-whatsapp-plugin.tar.gz",
+  "bundlePath": "/tmp/bindu-whatsapp-plugin.tar.gz",
   "dryRun": false
 }
