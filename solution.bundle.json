@@ -501,17 +501,17 @@
         "mapping_template": {
           "epc_hex": "string(payload.epc_hex)",
           "gtin14": "string(payload.gtin14)",
-          "message_text": "has(resp.translated_message) \u0026\u0026 string(resp.translated_message) != '' ? string(resp.translated_message) : (has(resp.message_text) \u0026\u0026 string(resp.message_text) != '' ? string(resp.message_text) : string(payload.message))",
+          "message_text": "has(resp.message_text) \u0026\u0026 string(resp.message_text) != '' ? string(resp.message_text) : string(payload.message)",
           "phone_number": "string(payload.phone_number)",
           "reader_mac": "string(payload.reader_mac)",
           "rssi": "double(payload.rssi)",
           "serial_number": "string(payload.serial_number)",
           "timestamp": "has(payload.timestamp) ? string(payload.timestamp) : \"2026-11-13T12:35:00Z\""
         },
-        "system_instruction": "You translate RFID alerts. Return ONLY a single-line JSON object with exactly 2 keys: \"target_language\" and \"translated_message\". Put the entire translated alert (all 7 lines joined with \\n) inside the \"translated_message\" string. Do NOT create extra JSON keys for GTIN-14, Serial, EPC, RSSI, Distance, or Reader MAC.\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
+        "system_instruction": "You translate RFID alerts. Return ONLY a single-line JSON object with the key \"message_text\". Put the entire translated alert (all 7 lines joined with \\n) inside the \"message_text\" string. Keep GTIN-14, Serial, EPC, RSSI, and MAC values intact.\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
         "semantic_prompt_template": "Target Language: {{index .trigger_event \"fields\" \"language\"}}\nOriginal Message:\n{{index .trigger_event \"fields\" \"message\"}}\n\nReturn ONLY valid single-line JSON:",
         "trigger_condition": "",
-        "inference_timeout": 90,
+        "inference_timeout": 180,
         "cron": ""
       }
     ],

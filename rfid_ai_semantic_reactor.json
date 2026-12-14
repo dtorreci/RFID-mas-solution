@@ -15,16 +15,16 @@
         "model_id": "qwen2.5-rfid:3b",
         "max_concurrency": 1,
         "confidence_threshold": 0.7,
-        "inference_timeout": 90,
+        "inference_timeout": 180,
         "trigger_message_types": [
           "RfidAlertTranslationRequest"
         ],
         "response_message_type": "SendWhatsAppRequest",
-        "system_instruction": "You translate RFID alerts. Return ONLY a single-line JSON object with exactly 2 keys: \"target_language\" and \"translated_message\". Put the entire translated alert (all 7 lines joined with \\n) inside the \"translated_message\" string. Do NOT create extra JSON keys for GTIN-14, Serial, EPC, RSSI, Distance, or Reader MAC.\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
+        "system_instruction": "You translate RFID alerts. Return ONLY a single-line JSON object with the key \"message_text\". Put the entire translated alert (all 7 lines joined with \\n) inside the \"message_text\" string. Keep GTIN-14, Serial, EPC, RSSI, and MAC values intact.\nTranslations:\n- ES: \"🎯 ¡Tag posado en antena Keonn Advan-CP1!\", \"Distancia:\", \"Lector MAC:\"\n- VAL: \"🎯 Tag posat en antena Keonn Advan-CP1!\", \"Distància:\", \"Lector MAC:\"\n- EN: \"🎯 Tag placed on Keonn Advan-CP1 antenna!\", \"Distance:\", \"Reader MAC:\"\n- IT: \"🎯 Tag posizionato su antenna Keonn Advan-CP1!\", \"Distanza:\", \"Lettore MAC:\"",
         "semantic_prompt_template": "Target Language: {{index .trigger_event \"fields\" \"language\"}}\nOriginal Message:\n{{index .trigger_event \"fields\" \"message\"}}\n\nReturn ONLY valid single-line JSON:",
         "mapping_template": {
           "phone_number": "string(payload.phone_number)",
-          "message_text": "has(resp.translated_message) && string(resp.translated_message) != '' ? string(resp.translated_message) : (has(resp.message_text) && string(resp.message_text) != '' ? string(resp.message_text) : string(payload.message))",
+          "message_text": "has(resp.message_text) && string(resp.message_text) != '' ? string(resp.message_text) : string(payload.message)",
           "epc_hex": "string(payload.epc_hex)",
           "gtin14": "string(payload.gtin14)",
           "serial_number": "string(payload.serial_number)",
