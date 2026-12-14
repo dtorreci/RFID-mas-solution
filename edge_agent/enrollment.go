@@ -19,7 +19,7 @@ import (
 )
 
 // EnrollmentManager gestiona el aprovisionamiento autónomo, generación de claves en borde
-// y ciclo de vida de certificados mTLS conforme al estándar Bindu 0.37.520.
+// y ciclo de vida de certificados mTLS conforme al estándar Bindu 1.0.3.
 type EnrollmentManager struct {
 	mu           sync.RWMutex
 	nodeID       string
@@ -171,7 +171,7 @@ func (em *EnrollmentManager) ResolveOrEnrollCertificate() (tls.Certificate, erro
 	return tls.Certificate{}, fmt.Errorf("imposible resolver credenciales mTLS para el nodo '%s': %w", em.nodeID, err)
 }
 
-// PreflightNode ejecuta la comprobación de preflight de Bindu 0.37.520 (POST /api/v1/tls/preflight-node).
+// PreflightNode ejecuta la comprobación de preflight de Bindu 1.0.3 (POST /api/v1/tls/preflight-node).
 // Valida que el node_id esté registrado en la topología de la malla y no presente conflictos activos.
 func (em *EnrollmentManager) PreflightNode() (bool, error) {
 	reqBody := map[string]string{
@@ -222,7 +222,7 @@ func (em *EnrollmentManager) PreflightNode() (bool, error) {
 
 // performAutonomousEnrollment ejecuta la generación local de claves, CSR PKCS#10 y firma con Root CA.
 func (em *EnrollmentManager) performAutonomousEnrollment() (tls.Certificate, error) {
-	// Paso 0: Verificación Preflight con Root (Bindu 0.37.520)
+	// Paso 0: Verificación Preflight con Root (Bindu 1.0.3)
 	fmt.Printf("[ENROLLMENT] 🔍 [1/5] Ejecutando Preflight check en Bindu Root (%s)...\n", em.preflightURL)
 	if ok, pErr := em.PreflightNode(); !ok && pErr != nil {
 		fmt.Printf("[ENROLLMENT] ⚠️ Advertencia en Preflight: %v (continuando enrolamiento)\n", pErr)
@@ -493,7 +493,7 @@ func (em *EnrollmentManager) StartBackgroundRenewal(reconnectTrigger func()) {
 			}
 
 			remaining := time.Until(x509Cert.NotAfter)
-			// Renovar si quedan menos de 30 días (< 20% de vida útil según Bindu 0.37.520)
+			// Renovar si quedan menos de 30 días (< 20% de vida útil según Bindu 1.0.3)
 			if remaining < 30*24*time.Hour {
 				fmt.Printf("[RENEWAL] ⏳ Certificado mTLS a menos de 30 días de expirar (%d días restantes). Iniciando renovación autónoma %s...\n",
 					int(remaining.Hours()/24), BinduVersion)
@@ -526,7 +526,7 @@ func (em *EnrollmentManager) renewCertificate() (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 
-	// 1. Intentar endpoint formal de renovación Bindu 0.37.520 (/api/v1/tls/renew-node)
+	// 1. Intentar endpoint formal de renovación Bindu 1.0.3 (/api/v1/tls/renew-node)
 	certPEM, err := em.requestRenewalEndpoint(csrPEM)
 	if err != nil {
 		fmt.Printf("[RENEWAL] Endpoint /renew-node no disponible (%v). Recurriendo a /sign-node con force_reinstall...\n", err)

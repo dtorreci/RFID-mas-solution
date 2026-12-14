@@ -41,7 +41,7 @@ const (
 	TargetEPCHex    = "30b5d132b8112b42f9b59b2a"
 	TargetSerial    = "12779363114"
 	AntennaModel    = "Keonn Advan-CP1 EU"
-	BinduVersion    = "0.37.520"
+	BinduVersion    = "1.0.3"
 	MinPublishGap   = 100 * time.Millisecond
 )
 
@@ -56,17 +56,25 @@ type MotionTracker struct {
 }
 
 type BinduEnvelope struct {
-	Type       string `json:"$type"`
-	Group      string `json:"$group"`
-	Producer   string `json:"$producer"`
-	Node       string `json:"$node,omitempty"`
-	NodeOrigin string `json:"$node-origin,omitempty"`
-	NodeDest   string `json:"$node-dest,omitempty"`
-	Src        string `json:"$src,omitempty"`
-	UptimeSec  int64  `json:"$uptime_sec,omitempty"`
-	User       string `json:"$user,omitempty"`
-	When       string `json:"$when"`
-	Fields     any    `json:"fields"`
+	Type          string   `json:"$type"`
+	Group         string   `json:"$group"`
+	Producer      string   `json:"$producer"`
+	ID            string   `json:"$id,omitempty"`
+	Node          string   `json:"$node,omitempty"`
+	NodeOrigin    string   `json:"$node-origin,omitempty"`
+	NodeDest      string   `json:"$node-dest,omitempty"`
+	NodeExec      string   `json:"$node-exec,omitempty"`
+	Src           string   `json:"$src,omitempty"`
+	PingWhen      string   `json:"$ping_when,omitempty"`
+	UptimeSec     int64    `json:"$uptime_sec,omitempty"`
+	Version       string   `json:"$version,omitempty"`
+	CorrelationID string   `json:"$correlation_id,omitempty"`
+	CausationID   string   `json:"$causation_id,omitempty"`
+	TTL           int      `json:"$ttl,omitempty"`
+	Trace         []string `json:"$trace,omitempty"`
+	User          string   `json:"$user,omitempty"`
+	When          string   `json:"$when"`
+	Fields        any      `json:"fields"`
 }
 
 type Agent struct {
@@ -75,6 +83,7 @@ type Agent struct {
 	presenceCount atomic.Int64
 	stateCount    atomic.Int64
 	pingCount     atomic.Int64
+	pongCount     atomic.Int64
 	errorCount    atomic.Int64
 	aborted       atomic.Int32
 
@@ -316,9 +325,10 @@ func (a *Agent) run() error {
 			fmt.Println("[STATE] 📊 MessageState inicial emitido (Salud y recursos del hardware).")
 		}
 
-		// 4. Goroutines de eventos del sistema (Heartbeats, State y Ping)
+		// 4. Goroutines de eventos del sistema (Heartbeats, State, Ping y lectura MQTT)
 		stopLoops := make(chan struct{})
 		go a.startSystemEventLoops(stopLoops)
+		go a.mqttReadLoop(a.mqttConn, stopLoops)
 
 		// 5. Configurar y arrancar ROSpec
 		fmt.Printf("[ROSPEC] Configurando ROSpec #1 (Antena %d a %d dBm)...\n", a.antennaID, a.powerDbm)
@@ -380,7 +390,7 @@ func (a *Agent) startSystemEventLoops(stopChan chan struct{}) {
 }
 
 // -----------------------------------------------------------------------------
-// SYSTEM EVENT TYPES: IMPLEMENTACIONES FORMALES CONFORME A BINDU 0.37.520
+// SYSTEM EVENT TYPES: IMPLEMENTACIONES FORMALES CONFORME A BINDU 1.0.3
 // -----------------------------------------------------------------------------
 
 func (a *Agent) sendNodePresence() error {
@@ -785,7 +795,294 @@ func (a *Agent) connectMQTT() error {
 	}
 
 	a.mqttConn = conn
+
+	pingTopics := []string{"MessagePing/system/+", "MessagePing/mesh/+", "MessagePing/+/+"}
+	subscribedAny := false
+	for idx, topicFilter := range pingTopics {
+		if err := subscribeMQTTLocked(conn, uint16(idx+1), topicFilter); err != nil {
+			fmt.Printf("[MQTT] ⚠️ Suscripción a %s no aceptada: %v\n", topicFilter, err)
+		} else {
+			fmt.Printf("[MQTT] 📡 Suscrito al tópico 3-niveles %s\n", topicFilter)
+			subscribedAny = true
+			if topicFilter == "MessagePing/+/+" {
+				break
+			}
+		}
+	}
+	if !subscribedAny {
+		fmt.Println("[MQTT] ⚠️ Ningún filtro MessagePing fue aceptado por ACL; el agente continuará sin responder MessagePing")
+	}
+
 	return nil
+}
+
+func subscribeMQTTLocked(conn net.Conn, packetID uint16, topicFilter string) error {
+	var body []byte
+	pid := make([]byte, 2)
+	binary.BigEndian.PutUint16(pid, packetID)
+	body = append(body, pid...)
+	body = append(body, encodeMqttString(topicFilter)...)
+	body = append(body, 0x00) // QoS 0
+
+	pkt := buildMQTTPacket(0x82, body)
+	conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_, err := conn.Write(pkt)
+	conn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return err
+	}
+
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	hdr, subackBody, err := readMQTTPacket(conn)
+	conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("leyendo SUBACK: %w", err)
+	}
+	if hdr&0xF0 != 0x90 || len(subackBody) < 3 {
+		return fmt.Errorf("SUBACK inesperado (hdr=0x%02x len=%d)", hdr, len(subackBody))
+	}
+	if subackBody[2] == 0x80 {
+		return fmt.Errorf("suscripción rechazada por broker (0x80) para %s", topicFilter)
+	}
+	return nil
+}
+
+func readMQTTPacket(r io.Reader) (byte, []byte, error) {
+	hdrBuf := make([]byte, 1)
+	if _, err := io.ReadFull(r, hdrBuf); err != nil {
+		return 0, nil, err
+	}
+	hdr := hdrBuf[0]
+
+	var remLen int
+	multiplier := 1
+	for i := 0; i < 4; i++ {
+		b := make([]byte, 1)
+		if _, err := io.ReadFull(r, b); err != nil {
+			return 0, nil, err
+		}
+		remLen += int(b[0]&0x7F) * multiplier
+		if b[0]&0x80 == 0 {
+			break
+		}
+		multiplier *= 128
+		if i == 3 {
+			return 0, nil, fmt.Errorf("MQTT remaining length malformado")
+		}
+	}
+
+	body := make([]byte, remLen)
+	if remLen > 0 {
+		if _, err := io.ReadFull(r, body); err != nil {
+			return 0, nil, err
+		}
+	}
+	return hdr, body, nil
+}
+
+func parseMQTTPublish(hdr byte, body []byte) (topic string, packetID uint16, qos byte, payload []byte, err error) {
+	qos = (hdr >> 1) & 0x03
+	if len(body) < 2 {
+		return "", 0, qos, nil, fmt.Errorf("PUBLISH demasiado corto")
+	}
+	topicLen := int(binary.BigEndian.Uint16(body[0:2]))
+	offset := 2 + topicLen
+	if len(body) < offset {
+		return "", 0, qos, nil, fmt.Errorf("PUBLISH topic truncado")
+	}
+	topic = string(body[2:offset])
+	if qos > 0 {
+		if len(body) < offset+2 {
+			return "", 0, qos, nil, fmt.Errorf("PUBLISH packetID truncado")
+		}
+		packetID = binary.BigEndian.Uint16(body[offset : offset+2])
+		offset += 2
+	}
+	return topic, packetID, qos, body[offset:], nil
+}
+
+func (a *Agent) mqttReadLoop(conn net.Conn, stopChan <-chan struct{}) {
+	if conn == nil {
+		return
+	}
+	for {
+		select {
+		case <-stopChan:
+			return
+		default:
+		}
+		hdr, body, err := readMQTTPacket(conn)
+		if err != nil {
+			select {
+			case <-stopChan:
+				return
+			default:
+			}
+			if a.running {
+				a.triggerReconnect(fmt.Sprintf("Error leyendo stream MQTT: %v", err))
+			}
+			return
+		}
+
+		pktType := hdr & 0xF0
+		switch pktType {
+		case 0x30: // PUBLISH
+			topic, pid, qos, payload, perr := parseMQTTPublish(hdr, body)
+			if perr != nil {
+				fmt.Printf("[MQTT] ⚠️ Paquete PUBLISH inválido: %v\n", perr)
+				continue
+			}
+			if qos == 1 {
+				a.mqttMu.Lock()
+				if a.mqttConn == conn {
+					_, _ = conn.Write([]byte{0x40, 0x02, byte(pid >> 8), byte(pid)})
+				}
+				a.mqttMu.Unlock()
+			}
+			a.handleIncomingMQTT(topic, payload)
+		case 0xD0, 0x90, 0x40: // PINGRESP, SUBACK, PUBACK
+			continue
+		}
+	}
+}
+
+func (a *Agent) handleIncomingMQTT(topic string, payload []byte) {
+	if !strings.HasPrefix(topic, "MessagePing/") && topic != "MessagePing" {
+		return
+	}
+
+	var env BinduEnvelope
+	if err := json.Unmarshal(payload, &env); err != nil {
+		fmt.Printf("[PING] ⚠️ Error decodificando MessagePing en %s: %v\n", topic, err)
+		return
+	}
+	if env.Type != "MessagePing" {
+		return
+	}
+
+	fields, _ := env.Fields.(map[string]any)
+	pongEnv, ok := a.buildMessagePong(env, fields, time.Now().UTC())
+	if !ok {
+		return
+	}
+
+	data, err := json.Marshal(pongEnv)
+	if err != nil {
+		fmt.Printf("[PING] ⚠️ Error serializando MessagePong: %v\n", err)
+		return
+	}
+
+	if err := a.publishMQTT("bindu/in", data); err != nil {
+		fmt.Printf("[PING] ⚠️ Error publicando MessagePong: %v\n", err)
+		return
+	}
+	a.pongCount.Add(1)
+	fmt.Printf("[PING] 📡 MessagePing recibido (id=%s, src=%s, topic=%s) -> MessagePong emitido\n",
+		env.ID, env.Src, topic)
+}
+
+func isPingForNode(env BinduEnvelope, fields map[string]any, nodeID string) bool {
+	if env.Producer == nodeID && env.NodeDest != nodeID {
+		return false
+	}
+	if env.NodeDest != "" {
+		return env.NodeDest == nodeID
+	}
+	if fields != nil {
+		if target, ok := fields["target_node_id"].(string); ok && target != "" {
+			return target == nodeID
+		}
+		if target, ok := fields["node_id"].(string); ok && target != "" {
+			return target == nodeID
+		}
+	}
+	return false
+}
+
+func (a *Agent) buildMessagePong(pingEnv BinduEnvelope, pingFields map[string]any, now time.Time) (BinduEnvelope, bool) {
+	if !isPingForNode(pingEnv, pingFields, a.nodeID) {
+		return BinduEnvelope{}, false
+	}
+
+	group := pingEnv.Group
+	if group == "" {
+		group = "system"
+	}
+
+	dest := pingEnv.Src
+	if dest == "" {
+		dest = pingEnv.NodeOrigin
+	}
+	if dest == "" {
+		dest = "root"
+	}
+
+	pingWhen := pingEnv.PingWhen
+	if pingWhen == "" {
+		pingWhen = pingEnv.When
+	}
+
+	rttMs := 0.0
+	if pingWhen != "" {
+		if t, err := time.Parse(time.RFC3339Nano, pingWhen); err == nil {
+			if d := now.Sub(t).Seconds() * 1000.0; d > 0 {
+				rttMs = math.Round(d*100) / 100
+			}
+		} else if t, err := time.Parse(time.RFC3339, pingWhen); err == nil {
+			if d := now.Sub(t).Seconds() * 1000.0; d > 0 {
+				rttMs = math.Round(d*100) / 100
+			}
+		}
+	}
+
+	var trace []string
+	if pingFields != nil {
+		if rawTrace, ok := pingFields["trace"].([]any); ok {
+			for _, item := range rawTrace {
+				if s, ok := item.(string); ok && s != "" {
+					trace = append(trace, s)
+				}
+			}
+		}
+	}
+	if len(trace) == 0 || trace[len(trace)-1] != a.nodeID {
+		trace = append(trace, a.nodeID)
+	}
+
+	corrID := pingEnv.CorrelationID
+	if corrID == "" {
+		corrID = pingEnv.ID
+	}
+
+	var uptimeSec int64
+	if !a.startTime.IsZero() {
+		if s := int64(now.Sub(a.startTime).Seconds()); s > 0 {
+			uptimeSec = s
+		}
+	}
+
+	return BinduEnvelope{
+		Type:          "MessagePong",
+		Group:         group,
+		Producer:      a.nodeID,
+		ID:            pingEnv.ID,
+		Node:          a.nodeID,
+		NodeOrigin:    a.nodeID,
+		NodeDest:      dest,
+		NodeExec:      a.nodeID,
+		Src:           a.nodeID,
+		PingWhen:      pingWhen,
+		UptimeSec:     uptimeSec,
+		Version:       BinduVersion,
+		CorrelationID: corrID,
+		CausationID:   pingEnv.ID,
+		User:          "mesh:" + a.nodeID,
+		When:          now.UTC().Format(time.RFC3339Nano),
+		Fields: map[string]any{
+			"rtt_ms": rttMs,
+			"trace":  trace,
+		},
+	}, true
 }
 
 func (a *Agent) disconnectMQTT() {
