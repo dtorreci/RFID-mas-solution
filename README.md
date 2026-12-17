@@ -500,3 +500,13 @@ Para incorporar nuevos lectores RFID Sensormatic IDX-4000 en fábrica, almacén 
 6. **Diagnóstico del "Lector Zombi" y Desfase Temporal:** Si el Gateway central Bindu Root se reinicia, el socket TCP mTLS se cierra. En implementaciones donde las lecturas LLRP se procesan en goroutines desacopladas sin supervisión de socket, el hardware RFID continúa radiando RF y el LED de lectura parpadea físicamente ante tags reales, pero las tramas caen al suelo en silencio. Al implementar el patrón `HealthGuard` con `MessagePing` periódico bidireccional, cualquier desconexión MQTT aborta de inmediato el bucle LLRP y fuerza una reconexión ordenada completa, garantizando latencias < 15ms en cuanto se restablece el enlace.
 7. **Alineación Atómica Obligatoria en ARMv7 (32-bit):** Las llamadas de `sync/atomic` sobre enteros de 64 bits (`int64`, `uint64`) en Linux ARMv7 provocan un *panic* fatal (`unaligned 64-bit atomic operation`) si el campo no reside en una dirección múltiplo de 8 bytes. La solución idiomática y robusta consiste en emplear los tipos `atomic.Int64` y situarlos al inicio de la estructura Go (`struct Agent`).
 8. **Reemplazo Atómico de Binarios en Ejecución (Evitar ETXTBSY):** Intentar sobreescribir vía FTP un binario en ejecución devuelve error `553 Could not create file` (`ETXTBSY - Text file busy`). En sistemas POSIX/Linux, la llamada `rename()` (`mv`) es atómica a nivel de inodo y no abre el descriptor en modo truncado: subir el artefacto como `*.new` y renombrarlo sobre el binario en ejecución sustituye la entrada en el directorio sin interrumpir el proceso activo hasta su siguiente recarga.
+
+---
+
+## License
+
+Required Notice: Copyright (c) 2026 dtorreci (https://github.com/dtorreci)
+
+This project is licensed under the **PolyForm Noncommercial License 1.0.0** — see [LICENSE](LICENSE) or <https://polyformproject.org/licenses/noncommercial/1.0.0>.
+
+For commercial licenses or permissions outside the noncommercial scope, please contact **dtorreci** via GitHub (<https://github.com/dtorreci>).
